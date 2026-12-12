@@ -60,10 +60,10 @@ void main() {
             ),
           ],
         );
-        clipboard.setContent((
+        clipboard.setContent([(
           type: AssetFileType.page.getMimeTypes().first,
           data: utf8.encode(jsonEncode(page.toDataJson(document))),
-        ));
+        )]);
         when(() => settings.state).thenReturn(
           const ButterflySettings(platformTheme: PlatformTheme.mobile),
         );
