@@ -175,7 +175,9 @@ class SelectHandler extends Handler<SelectTool> {
       _selectionManager.isValid &&
       _selectionManager.shouldTransform(position, transform.size, sensitivity);
 
-  List<Renderer<PadElement> Function()>? _getTransformPreviews() {
+  List<Renderer<PadElement> Function()>? _getTransformPreviews({
+    bool forForeground = false,
+  }) {
     final selectionRect = _selectionManager.selection;
     final pivot = _selectionManager.pivot;
     final transform = _selectionManager.getTransform();
@@ -201,7 +203,7 @@ class SelectHandler extends Handler<SelectTool> {
             rotation: transform.rotation,
             scaleStrokeWidth: data.proportionalResizing,
           ) ??
-          renderer;
+          (forForeground ? BorrowedElementRenderer(renderer) : renderer);
     }).toList();
   }
 
@@ -220,17 +222,19 @@ class SelectHandler extends Handler<SelectTool> {
       for (final entry in _submittedTransforms.entries)
         if (movingIds?.contains(entry.key) != true) entry.value.last(),
     ];
-    // At the start of a drag, draw the originals in the foreground until
-    // the pointer moves. The main layer already hides them.
+    // At the start of a drag, borrow the canvas renderers until the pointer
+    // moves. Foreground refreshes can discard these without disposing them.
     foregrounds.addAll(
-      _getTransformPreviews()?.map((build) => build()) ??
-          (isMoving ? _selected : []),
+      _getTransformPreviews(forForeground: true)?.map((build) => build()) ??
+          (isMoving ? _selected.map(BorrowedElementRenderer.new) : []),
     );
     final selectionRect = getSelectionRect();
     final settings = editorController.settingsCubit.state;
     final scheme = getThemeData(settings.design, false).colorScheme;
     if (selectionRect != null) {
-      foregrounds.add(_selectionManager.renderer);
+      foregrounds.add(
+        _selectionManager.createRenderer(showMovementGuide: true),
+      );
     }
     if (_rectangleFreeSelection != null) {
       foregrounds.add(_rectangleFreeSelection!);
@@ -390,7 +394,8 @@ class SelectHandler extends Handler<SelectTool> {
     if (_selectionManager.isTransforming) {
       return;
     }
-    final position = context.getCameraTransform().localToGlobal(localPosition);
+    final camera = context.getCameraTransform();
+    final position = camera.localToGlobal(localPosition);
     final bloc = context.getDocumentBloc();
     final state = bloc.state;
     if (state is! DocumentLoadSuccess) return;
@@ -425,6 +430,7 @@ class SelectHandler extends Handler<SelectTool> {
           context.getExportService(),
           context.getClipboardManager(),
           position,
+          camera.rotation,
           _selected,
           getSelectionRect(),
         ),
@@ -646,18 +652,24 @@ class SelectHandler extends Handler<SelectTool> {
     final selectionRect = getSelectionRect();
     if (selectionRect == null) return;
     final point = selectionRect.topLeft;
+    final camera = bloc.editorController.transformCubit.state;
+    if (camera.rotation != 0) _updateSelectionRect(-camera.rotation);
+    final placement = camera.rotation == 0
+        ? CameraTransform(1, -point)
+        : CameraTransform(
+            1,
+            -_selectionManager.selection.topLeft,
+            1,
+            -camera.rotation,
+          );
+
     final selection = _selected.toList();
     final page = DocumentPage(
       layers: [
         DocumentLayer(
           id: createUniqueId(),
           content: selection
-              .map(
-                (renderer) =>
-                    (renderer.transform(position: -point, relative: true) ??
-                            renderer)
-                        .element,
-              )
+              .map((renderer) => placeImportedElement(renderer, placement))
               .toList(),
         ),
       ],

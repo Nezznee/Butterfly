@@ -7,9 +7,8 @@ Future<void> _importDroppedContent(
   final bloc = context.read<DocumentBloc>();
   final state = bloc.state;
   if (state is! DocumentLoadSuccess) return;
-  final position = bloc.transformCubit.state.localToGlobal(
-    details.localPosition,
-  );
+  final camera = bloc.transformCubit.state;
+  final position = camera.localToGlobal(details.localPosition);
   // Drops can resolve remote content. Pasted text stays as clipboard data.
   final imported = await details.readContents(safeMode: false);
   if (!context.mounted || bloc.isClosed) return;
@@ -21,7 +20,12 @@ Future<void> _importDroppedContent(
     onError: errors.add,
   );
   if (!context.mounted || bloc.isClosed) return;
-  result?.submit(pageName: state.pageName, layer: state.currentLayer);
+  await result?.submit(
+    pageName: state.pageName,
+    layer: state.currentLayer,
+    position: position,
+    viewportRotation: camera.rotation,
+  );
   if (errors.isNotEmpty) throw errors.first;
 }
 
@@ -47,7 +51,6 @@ class _LoadedViewport extends StatelessWidget {
     required this.bloc,
     required this.state,
     required this.viewportSize,
-    required this.touchBottom,
     required this.input,
     required this.canvasKey,
     required this.bake,
@@ -57,7 +60,6 @@ class _LoadedViewport extends StatelessWidget {
   final DocumentBloc bloc;
   final DocumentLoaded state;
   final Size viewportSize;
-  final double touchBottom;
   final _ViewportInputCoordinator input;
   final GlobalKey<_ViewportCanvasState> canvasKey;
   final VoidCallback bake;
@@ -82,7 +84,7 @@ class _LoadedViewport extends StatelessWidget {
     );
 
     bool handlePointer(PointerEvent event) =>
-        input.handlePointer(event, pointerInput, touchBottom: touchBottom);
+        input.handlePointer(event, pointerInput);
 
     final gestureSettings = MediaQuery.maybeGestureSettingsOf(context);
     final recognizers = <GestureRecognizer>[];

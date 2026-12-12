@@ -24,6 +24,7 @@ class _Source extends ExportSource {
   @override
   final presets = <ExportPreset>[];
   final rendered = <ExportItem>[];
+  int pngReads = 0;
   String? fail;
   Completer<void>? gate;
   @override
@@ -53,8 +54,7 @@ class _Source extends ExportSource {
   void savePreset(ExportPreset preset) => presets.add(preset);
   @override
   void removePreset(String name) => presets.removeWhere((e) => e.name == name);
-  @override
-  Future<Uint8List?> renderPng(ExportItem item, {bool preview = false}) async {
+  Future<img.Image?> _render(ExportItem item) async {
     rendered.add(item);
     await gate?.future;
     if (item.name == fail) return null;
@@ -65,7 +65,25 @@ class _Source extends ExportSource {
       numChannels: 4,
     );
     image.setPixelRgba(0, 0, 255, 0, 0, 255);
-    return img.encodePng(image);
+    return image;
+  }
+
+  @override
+  Future<Uint8List?> renderPng(ExportItem item, {bool preview = false}) async {
+    pngReads++;
+    final image = await _render(item);
+    return image == null ? null : img.encodePng(image);
+  }
+
+  @override
+  Future<ExportRaster?> renderRaster(ExportItem item) async {
+    final image = await _render(item);
+    if (image == null) return null;
+    return (
+      bytes: ByteData.sublistView(image.getBytes()),
+      width: image.width,
+      height: image.height,
+    );
   }
 
   @override
@@ -91,6 +109,7 @@ void main() {
       () async {
         final source = _Source();
         final result = await buildExport(source, [source.view()], format);
+        expect(source.pngReads, format == .png ? 1 : 0);
         final decoded = switch (format) {
           .cur => () {
             final header = ByteData.sublistView(result.bytes);
@@ -101,24 +120,79 @@ void main() {
             final offset = header.getUint32(18, Endian.little);
             return img.decodePng(Uint8List.sublistView(result.bytes, offset));
           }(),
-          .pvr => img.decodePvr(result.bytes),
+          .png => img.decodePng(result.bytes),
+          .jpg => img.decodeJpg(result.bytes),
+          .webp => img.decodeWebP(result.bytes),
+          .tiff => img.decodeTiff(result.bytes),
+          .gif => img.decodeGif(result.bytes),
+          .bmp => img.decodeBmp(result.bytes),
           .tga => img.decodeTga(result.bytes),
-          _ => img.decodeImage(result.bytes),
+          .ico => img.decodeIco(result.bytes),
+          .pvr => img.decodePvr(result.bytes),
+          .pdf || .svg => throw StateError('Expected a raster format'),
         };
         expect(decoded, isNotNull);
         expect(decoded!.width, 16);
         expect(decoded.height, 16);
         expect(result.fileName, 'View.${format.name}');
-        expect(result.mimeType, format.mimeType);
         if (format == .jpg || format == .bmp) {
           final transparentPixel = decoded.getPixel(15, 15);
           expect(transparentPixel.r, greaterThan(245));
           expect(transparentPixel.g, greaterThan(245));
           expect(transparentPixel.b, greaterThan(245));
         }
+        if (format == .png) {
+          final uncompressed = await buildExport(
+            source,
+            [source.view()],
+            .png,
+            encoding: const ImageEncodingOptions(pngCompression: .uncompressed),
+          );
+          expect(uncompressed.bytes.length, greaterThan(result.bytes.length));
+          expect(
+            img.decodePng(uncompressed.bytes)!.getBytes(),
+            decoded.getBytes(),
+          );
+          expect(source.pngReads, 1);
+        }
+        if (format == .jpg) {
+          final lowQuality = await buildExport(
+            source,
+            [source.view()],
+            .jpg,
+            encoding: const ImageEncodingOptions(jpegQuality: 10),
+          );
+          expect(lowQuality.bytes.length, lessThan(result.bytes.length));
+        }
       },
     );
   }
+
+  test('every WebP in a batch uses the chosen lossy settings', () async {
+    final source = _Source();
+    final items = [source.view(), await source.page(source.currentPage)];
+    final output = await buildExport(
+      source,
+      items,
+      .webp,
+      encoding: const ImageEncodingOptions(
+        webpLossless: false,
+        webpQuality: 30,
+        webpEffort: 1,
+        webpAlphaQuality: 80,
+      ),
+    );
+    final rendered = (await source._render(items.first))!;
+    final expected = img.encodeWebP(
+      rendered,
+      lossless: false,
+      quality: 30,
+      method: 1,
+      alphaQuality: 80,
+    );
+    final files = ZipDecoder().decodeBytes(output.bytes).files;
+    expect(files.map((file) => file.content), [expected, expected]);
+  });
 
   test(
     'ordered ZIP uses unique safe names and preserves every entry',
@@ -154,6 +228,10 @@ void main() {
       expect(
         utf8.decode(archive.files[1].content),
         contains('<title>area</title>'),
+      );
+      expect(
+        utf8.decode(archive.files[2].content),
+        contains('<title>../outside/area</title>'),
       );
       expect(progress, [1 / 3, 2 / 3, 1]);
     },

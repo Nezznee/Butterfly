@@ -5,7 +5,9 @@ abstract class GenericTextRenderer<T extends LabelElement> extends Renderer<T> {
   Rect rect;
   TextPainter? _tp;
   LabelContext? get context;
+  final _latexRunner = LatestAsyncRunner();
   final Map<int, (ui.Image, double)> _renderedLatex = {};
+  bool _latexLayoutPending = false;
 
   GenericTextRenderer(super.element, [super.layer])
     : rect = Rect.fromCenter(
@@ -103,6 +105,7 @@ abstract class GenericTextRenderer<T extends LabelElement> extends Renderer<T> {
   ) async {
     final paragraph = getParagraph(document);
     await super.setup(transformCubit, document, assetService, page);
+    if (_latexRunner.isDisposed) return;
     _createTool(paragraph);
     _updateRect();
     _specialPlaceholders = _getSpecialPlaceholders(paragraph);
@@ -159,25 +162,41 @@ abstract class GenericTextRenderer<T extends LabelElement> extends Renderer<T> {
   Future<void> _renderLatex(
     text.TextParagraph paragraph,
     CameraTransform transform,
-  ) async {
+  ) {
     final styleSheet = _getStyle();
     final paragraphStyle =
         styleSheet.resolveParagraphProperty(paragraph.property) ??
         const text.DefinedParagraphProperty();
-    for (int i = 0; i < paragraph.textSpans.length; i++) {
-      final span = paragraph.textSpans[i];
-      if (span is text.MathTextSpan && !_renderedLatex.containsKey(i)) {
-        final widget = _buildLatexElement(styleSheet, paragraphStyle, span);
-        final pixelRatio = transform.pixelRatio * transform.size;
-        try {
-          final image = await renderWidget(
-            widget,
-            pixelRatio: scale * pixelRatio,
-          );
-          _renderedLatex[i] = (image, pixelRatio);
-        } catch (_) {}
-      }
-    }
+    final pixelRatio = transform.pixelRatio * transform.size;
+    return _latexRunner.run(
+      (operation) async {
+        final images = <int, (ui.Image, double)>{};
+        for (final (index, span) in paragraph.textSpans.indexed) {
+          if (operation.isCanceled) break;
+          if (span is! text.MathTextSpan || _renderedLatex.containsKey(index)) {
+            continue;
+          }
+          try {
+            final widget = _buildLatexElement(styleSheet, paragraphStyle, span);
+            final image = await renderWidget(
+              widget,
+              pixelRatio: scale * pixelRatio,
+            );
+            images[index] = (image, pixelRatio);
+          } catch (_) {}
+        }
+        return images;
+      },
+      onCompleted: (images) {
+        _renderedLatex.addAll(images);
+        // The latest pass also finishes layout if it superseded onVisible.
+        if (!_latexLayoutPending) return;
+        _latexLayoutPending = false;
+        _createTool(paragraph);
+        _updateRect();
+      },
+      onDiscarded: _disposeLatexImages,
+    );
   }
 
   @override
@@ -256,19 +275,6 @@ abstract class GenericTextRenderer<T extends LabelElement> extends Renderer<T> {
     return placeholders;
   }
 
-  String _convertTextToHtml(String inputText) {
-    // Escape HTML tags
-    inputText = inputText.replaceAll('&', '&amp;');
-    inputText = inputText.replaceAll('<', '&lt;');
-    inputText = inputText.replaceAll('>', '&gt;');
-    inputText = inputText.replaceAll('"', '&quot;');
-    inputText = inputText.replaceAll("'", '&#x27;');
-    // Replace newline characters with <br> tags
-    inputText = inputText.replaceAll('\n', '<br>');
-
-    return inputText;
-  }
-
   @override
   void buildSvg(
     XmlDocument xml,
@@ -277,37 +283,67 @@ abstract class GenericTextRenderer<T extends LabelElement> extends Renderer<T> {
     Rect viewportRect,
   ) {
     final svg = xml.getElement('svg');
-    if (!rect.overlaps(viewportRect) || svg == null) return;
+    final painter = _tp;
+    if (!rect.overlaps(viewportRect) || svg == null || painter?.text == null) {
+      return;
+    }
     final paragraph = getParagraph(document);
-
-    _tp?.layout(maxWidth: rect.width);
-    final styles = element.styleSheet?.item;
-    final textElement = svg.createElement(
-      'text',
-      attributes: {
-        'x': '${rect.left}px',
-        'y': '${rect.top}px',
-        'width': '${rect.width}px',
-        'height': '${rect.height}px',
-      },
-    );
+    painter!.layout(maxWidth: rect.width);
+    final origin = element.getOffset(rect.height);
+    final styles = _getStyle();
     final paragraphStyle = styles.resolveParagraphProperty(paragraph.property);
-    textElement.setAttribute('text-anchor', paragraphStyle?.alignment.name);
-    // Add spans as html elements
-    for (final span in paragraph.textSpans) {
-      final style =
-          styles.resolveSpanProperty(span.property) ??
-          const text.DefinedSpanProperty();
-      textElement.createElement('tspan')
-        ..setAttribute(
-          'style',
-          style.toCss(
+    var spanIndex = 0;
+    var spanStart = 0;
+    for (final line in painter.computeLineMetrics()) {
+      // Reuse the editor's wrapping, horizontal alignment and baselines.
+      final position = painter.getPositionForOffset(
+        Offset(line.left + line.width / 2, line.baseline - line.ascent / 2),
+      );
+      final range = painter.getLineBoundary(position);
+      if (range.isCollapsed) continue;
+      final textElement = svg.createElement(
+        'text',
+        attributes: {
+          'x': '${origin.x + line.left}',
+          'y': '${origin.y + line.baseline}',
+          'xml:space': 'preserve',
+        },
+      );
+      while (spanIndex < paragraph.textSpans.length && spanStart < range.end) {
+        final span = paragraph.textSpans[spanIndex];
+        // TextPainter counts an inline math placeholder as one character.
+        final mathPlaceholder = span is text.MathTextSpan && context == null;
+        final spanEnd = spanStart + (mathPlaceholder ? 1 : span.length);
+        final start = max(spanStart, range.start);
+        final end = min(spanEnd, range.end);
+        if (start < end) {
+          final style =
+              styles.resolveSpanProperty(span.property) ??
+              const text.DefinedSpanProperty();
+          final color = style.getColor(paragraphStyle, element.foreground);
+          final content = mathPlaceholder
+              ? span.text
+              : span.text.substring(start - spanStart, end - spanStart);
+          final css = style.toCss(
             paragraphStyle,
             styles?.fontFamily ?? kDefaultFontFamily,
             styles?.fontFamilyFallback ?? const [],
-          ),
-        )
-        ..innerText = _convertTextToHtml(span.text);
+            scale.abs(),
+          );
+          textElement.createElement(
+            'tspan',
+            attributes: {
+              'fill': color.toHexString(alpha: false),
+              'fill-opacity': '${color.a / 255}',
+              'style': css,
+            },
+            children: [XmlText(content)],
+          );
+        }
+        if (spanEnd > range.end) break;
+        spanStart = spanEnd;
+        spanIndex++;
+      }
     }
   }
 
@@ -318,10 +354,9 @@ abstract class GenericTextRenderer<T extends LabelElement> extends Renderer<T> {
     CameraTransform renderTransform,
     ui.Size size,
   ) async {
-    final paragraph = getParagraph(blocState.data);
-    await _renderLatex(paragraph, renderTransform);
-    _createTool(paragraph);
-    _updateRect();
+    if (_latexRunner.isDisposed) return;
+    _latexLayoutPending = true;
+    await _renderLatex(getParagraph(blocState.data), renderTransform);
   }
 
   @override
@@ -331,12 +366,9 @@ abstract class GenericTextRenderer<T extends LabelElement> extends Renderer<T> {
     CameraTransform renderTransform,
     ui.Size size,
   ) async {
-    for (final (image, _) in _renderedLatex.values) {
-      image.dispose();
-    }
-    _renderedLatex.clear();
-    final paragraph = getParagraph(blocState.data);
-    await _renderLatex(paragraph, renderTransform);
+    if (_latexRunner.isDisposed) return;
+    _clearLatex();
+    await _renderLatex(getParagraph(blocState.data), renderTransform);
   }
 
   @override
@@ -346,19 +378,28 @@ abstract class GenericTextRenderer<T extends LabelElement> extends Renderer<T> {
     CameraTransform renderTransform,
     ui.Size size,
   ) {
-    for (final (image, _) in _renderedLatex.values) {
-      image.dispose();
-    }
-    _renderedLatex.clear();
+    _latexLayoutPending = false;
+    _clearLatex();
   }
 
   @override
   void dispose() {
+    _latexRunner.dispose();
     if (context == null) _tp?.dispose();
-    for (final (image, _) in _renderedLatex.values) {
+    _tp = null;
+    _disposeLatexImages(_renderedLatex);
+  }
+
+  void _clearLatex() {
+    _latexRunner.cancel();
+    _disposeLatexImages(_renderedLatex);
+  }
+
+  static void _disposeLatexImages(Map<int, (ui.Image, double)> images) {
+    for (final (image, _) in images.values) {
       image.dispose();
     }
-    _renderedLatex.clear();
+    images.clear();
   }
 
   InlineSpan? get span => _tp?.text;
@@ -389,14 +430,6 @@ class TextRenderer extends GenericTextRenderer<TextElement> {
     layer,
     context,
   );
-
-  @override
-  void dispose() {
-    if (context == null) _tp?.dispose();
-  }
-
-  @override
-  InlineSpan? get span => _tp?.text;
 
   @override
   text.TextParagraph getParagraph(NoteData document) => element.area.paragraph;

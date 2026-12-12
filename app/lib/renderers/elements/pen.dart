@@ -1,30 +1,16 @@
 part of '../renderer.dart';
 
 class PenRenderer extends Renderer<PenElement> {
-  @override
-  Rect rect;
+  PenRenderer(super.element, [super.layer]);
 
-  PenRenderer(
-    super.element, [
-    super.layer,
-    Rect? rect,
-    Rect expandedRect = .zero,
-  ]) : rect = rect ?? _calculateRect(element.points),
-       expandedRect = expandedRect,
-       _localExpandedRect = expandedRect {
-    if (rotation != 0 || shear != 0) {
-      _localExpandedRect = Renderer._inverseAabbFor(
-        expandedRect,
-        this.rect.center,
-        rotation * pi / 180,
-        shear,
-      );
-    }
-  }
+  late final Rect _pointRect = _calculateRect(element.points);
 
   @override
-  Rect expandedRect;
-  Rect _localExpandedRect;
+  Rect get rect => _paintBounds ?? _computePaths();
+
+  @override
+  Rect get expandedRect =>
+      Renderer._expandedAabbFor(rect, rotation * pi / 180, shear);
 
   bool get hasStrokeAndFill =>
       element.property.paint.previewColor.a > 0 &&
@@ -32,12 +18,17 @@ class PenRenderer extends Renderer<PenElement> {
 
   Path? _cachedFillPath;
   Path? _cachedStrokePath;
+  Rect? _paintBounds;
   PathHitCalculator? _cachedHitCalculator;
   final _strokePaint = ElementPaintRenderer();
   final _fillPaint = ElementPaintRenderer();
 
-  // Creation and import handlers can transform strokes before asset setup.
-  // Their local bounds must already be available to preserve the pivot.
+  void _ensurePaths() {
+    if (_cachedFillPath == null && _cachedStrokePath == null) {
+      _computePaths();
+    }
+  }
+
   static Rect _calculateRect(List<PathPoint> points) {
     if (points.isEmpty) return Rect.zero;
     var left = points.first.x;
@@ -59,45 +50,54 @@ class PenRenderer extends Renderer<PenElement> {
     _cachedHitCalculator = null;
   }
 
-  void _computePaths() {
+  Rect _computePaths() {
     final points = element.points;
-    if (points.isEmpty) return;
+    if (points.isEmpty) return Rect.zero;
     final property = element.property;
+    final origin = _pointRect.center;
+    Path? fillPath, strokePath;
 
     if (property.fillPaint.previewColor.a > 0) {
-      _cachedFillPath = Path();
-      final first = points.first;
-      _cachedFillPath!.moveTo(first.x, first.y);
+      fillPath = Path();
+      final first = points.first.toOffset() - origin;
+      fillPath.moveTo(first.dx, first.dy);
       for (var i = 1; i < points.length; i++) {
-        final point = points[i];
-        _cachedFillPath!.lineTo(point.x, point.y);
+        final point = points[i].toOffset() - origin;
+        fillPath.lineTo(point.dx, point.dy);
       }
     }
 
     if (property.paint.previewColor.a > 0) {
       final outlinePoints = _getOutlinePoints();
       if (outlinePoints.isNotEmpty) {
-        final strokePath = Path();
+        strokePath = Path();
         if (outlinePoints.length < 2) {
           strokePath.addOval(
             Rect.fromCircle(center: outlinePoints[0], radius: 1),
           );
         } else {
           strokePath.moveTo(outlinePoints[0].dx, outlinePoints[0].dy);
-          for (int i = 1; i < outlinePoints.length - 1; ++i) {
-            final p0 = outlinePoints[i];
-            final p1 = outlinePoints[i + 1];
+          for (final (control, end) in _outlineCurves(outlinePoints)) {
             strokePath.quadraticBezierTo(
-              p0.dx,
-              p0.dy,
-              (p0.dx + p1.dx) / 2,
-              (p0.dy + p1.dy) / 2,
+              control.dx,
+              control.dy,
+              end.dx,
+              end.dy,
             );
           }
         }
-        _cachedStrokePath = strokePath;
       }
     }
+    // Flutter paths store coordinates at single precision. Measure near the
+    // origin so moving a stroke does not change its bounds relative to its points.
+    final fill = fillPath?.getBounds();
+    final stroke = strokePath?.getBounds();
+    final bounds = fill == null
+        ? stroke
+        : stroke?.expandToInclude(fill) ?? fill;
+    _cachedFillPath = fillPath?.shift(origin);
+    _cachedStrokePath = strokePath?.shift(origin);
+    return _paintBounds = bounds?.shift(origin) ?? _pointRect;
   }
 
   bool shouldSimulatePressure() {
@@ -120,31 +120,6 @@ class PenRenderer extends Renderer<PenElement> {
     final points = element.points;
     if (points.isEmpty) return;
     final property = element.property;
-    rect = _calculateRect(points);
-    var topLeftCorner = rect.topLeft;
-    var bottomRightCorner = rect.bottomRight;
-    for (final element in points) {
-      final width = property.strokeWidth + element.pressure * property.thinning;
-      topLeftCorner = Offset(
-        min(topLeftCorner.dx, element.x - width),
-        min(topLeftCorner.dy, element.y - width),
-      );
-      bottomRightCorner = Offset(
-        max(bottomRightCorner.dx, element.x + width),
-        max(bottomRightCorner.dy, element.y + width),
-      );
-    }
-    _localExpandedRect = Rect.fromLTRB(
-      topLeftCorner.dx,
-      topLeftCorner.dy,
-      bottomRightCorner.dx,
-      bottomRightCorner.dy,
-    );
-    expandedRect = Renderer._expandedAabbFor(
-      _localExpandedRect,
-      rotation / 180 * pi,
-      shear,
-    );
     await Future.wait([
       _strokePaint.setup(property.paint, document, assetService),
       _fillPaint.setup(property.fillPaint, document, assetService),
@@ -201,9 +176,7 @@ class PenRenderer extends Renderer<PenElement> {
     if (points.isEmpty) return;
     final property = element.property;
 
-    if (_cachedFillPath == null && _cachedStrokePath == null) {
-      _computePaths();
-    }
+    _ensurePaths();
 
     if (property.fillPaint.previewColor.a > 0 && _cachedFillPath != null) {
       final paint = _fillPaint.build(property.fillPaint, rect, style: .fill)
@@ -211,11 +184,8 @@ class PenRenderer extends Renderer<PenElement> {
       _drawPath(canvas, _cachedFillPath!, paint, combined: combined);
     }
     if (property.paint.previewColor.a > 0 && _cachedStrokePath != null) {
-      final paint = _strokePaint.build(
-        property.paint,
-        expandedRect,
-        style: .fill,
-      )..strokeCap = StrokeCap.round;
+      final paint = _strokePaint.build(property.paint, rect, style: .fill)
+        ..strokeCap = StrokeCap.round;
       _drawPath(canvas, _cachedStrokePath!, paint, combined: combined);
     }
   }
@@ -249,11 +219,14 @@ class PenRenderer extends Renderer<PenElement> {
   List<Offset> _getOutlinePoints() {
     final currentZoom = element.zoom ?? kMaxZoom;
     final property = element.property;
-    final center = rect.center;
+    final center = _pointRect.center;
     var outlinePoints = freehand.getStroke(
       [
         for (final point in element.points)
-          point.scale(currentZoom, center).toFreehandPoint(),
+          PathPoint.fromPoint(
+            ((point.toOffset() - center) * currentZoom).toPoint(),
+            point.pressure,
+          ).toFreehandPoint(),
       ],
       options: freehand.StrokeOptions(
         size: property.strokeWidth * currentZoom,
@@ -264,10 +237,13 @@ class PenRenderer extends Renderer<PenElement> {
       ),
     );
 
-    return [
-      for (final point in outlinePoints)
-        point.scaleFromCenter(1 / currentZoom, center),
-    ];
+    return [for (final point in outlinePoints) point / currentZoom];
+  }
+
+  Iterable<(Offset, Offset)> _outlineCurves(List<Offset> points) sync* {
+    for (var i = 1; i < points.length - 1; i++) {
+      yield (points[i], Offset.lerp(points[i], points[i + 1], 0.5)!);
+    }
   }
 
   @override
@@ -294,7 +270,13 @@ class PenRenderer extends Renderer<PenElement> {
         'path',
         attributes: {
           'd': path.toString(),
-          ..._svgPaintAttributes(svg, 'fill', property.fillPaint, rect),
+          ..._fillPaint._svgAttributes(
+            svg,
+            'fill',
+            property.fillPaint,
+            rect,
+            document,
+          ),
           'stroke': 'none',
           'stroke-linecap': 'round',
           'stroke-linejoin': 'round',
@@ -302,20 +284,35 @@ class PenRenderer extends Renderer<PenElement> {
       );
     }
     if (property.paint.previewColor.a > 0) {
-      // 1. Get the outline points from the input points
-      var outlinePoints = _getOutlinePoints();
-
-      // 2. Render the points as a path
-      if (outlinePoints.isEmpty) {
-        // If the list is empty, don't do anything.
+      final center = _pointRect.center;
+      final outlinePoints = _getOutlinePoints();
+      if (outlinePoints.isEmpty) return;
+      final attributes = _strokePaint._svgAttributes(
+        svg,
+        'fill',
+        property.paint,
+        rect,
+        document,
+      );
+      final first = outlinePoints.first + center;
+      if (outlinePoints.length == 1) {
+        svg.createElement(
+          'circle',
+          attributes: {
+            'cx': '${first.dx}',
+            'cy': '${first.dy}',
+            'r': '1',
+            ...attributes,
+          },
+        );
         return;
       }
 
-      final first = outlinePoints.first;
-      final path = StringBuffer('M ${first.roundedX()} ${first.roundedY()}');
-      for (var i = 1; i < outlinePoints.length; i++) {
-        final point = outlinePoints[i];
-        path.write(' L ${point.roundedX()} ${point.roundedY()}');
+      final path = StringBuffer('M ${first.dx} ${first.dy}');
+      for (final (control, end) in _outlineCurves(outlinePoints)) {
+        final c = control + center;
+        final p = end + center;
+        path.write(' Q ${c.dx} ${c.dy} ${p.dx} ${p.dy}');
       }
       path.write(' Z');
 
@@ -323,7 +320,7 @@ class PenRenderer extends Renderer<PenElement> {
         'path',
         attributes: {
           'd': path.toString(),
-          ..._svgPaintAttributes(svg, 'fill', property.paint, expandedRect),
+          ...attributes,
           'stroke': 'none',
           'stroke-linecap': 'round',
           'stroke-linejoin': 'round',
@@ -333,34 +330,14 @@ class PenRenderer extends Renderer<PenElement> {
   }
 
   List<PathPoint> movePoints(Offset position, double scaleX, double scaleY) {
-    final points = element.points;
-    if (points.isEmpty) return const [];
-    var left = points.first.x;
-    var top = points.first.y;
-    for (var i = 1; i < points.length; i++) {
-      left = min(left, points[i].x);
-      top = min(top, points[i].y);
-    }
+    final origin = rect.topLeft;
     return [
-      for (final point in points)
+      for (final point in element.points)
         point.copyWith(
-          x: (point.x - left) * scaleX + position.dx,
-          y: (point.y - top) * scaleY + position.dy,
+          x: (point.x - origin.dx) * scaleX + position.dx,
+          y: (point.y - origin.dy) * scaleY + position.dy,
         ),
     ];
-  }
-
-  Rect moveRect(
-    Offset position,
-    double scaleX,
-    double scaleY, [
-    bool expanded = false,
-  ]) {
-    final rect = expanded ? expandedRect : this.rect;
-    return Rect.fromPoints(
-      position,
-      position + Offset(rect.width * scaleX, rect.height * scaleY),
-    );
   }
 
   @override
@@ -381,8 +358,6 @@ class PenRenderer extends Renderer<PenElement> {
       ),
     ),
     layer,
-    moveRect(position, scaleX, scaleY),
-    moveRect(position, scaleX, scaleY, true),
   );
 
   @override

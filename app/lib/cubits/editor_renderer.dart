@@ -1054,13 +1054,21 @@ class RendererCubit(
     );
     if (image == null) return null;
     try {
-      final png =
-          await (imageToByteData?.call(image) ??
-              image.toByteData(format: ui.ImageByteFormat.png));
-      return png == null ? null : _cropOversizedPng(png, image);
+      return await encodePng(image, imageToByteData: imageToByteData);
     } finally {
       image.dispose();
     }
+  }
+
+  static Future<ByteData?> encodePng(
+    ui.Image image, {
+    @visibleForTesting
+    Future<ByteData?> Function(ui.Image image)? imageToByteData,
+  }) async {
+    final png =
+        await (imageToByteData?.call(image) ??
+            image.toByteData(format: ui.ImageByteFormat.png));
+    return png == null ? null : _cropOversizedPng(png, image);
   }
 
   XmlDocument renderSVG(
@@ -1083,8 +1091,15 @@ class RendererCubit(
         'viewBox': '0 0 ${exportSize.width} ${exportSize.height}',
       },
     );
-    // Reserve the first child for definitions outside the transform groups.
     final defs = svg.createElement('defs');
+    if (options.renderBackground) {
+      // Match ViewPainter's white canvas beneath the page backgrounds.
+      svg.createElement(
+        'rect',
+        attributes: {'width': '100%', 'height': '100%', 'fill': '#ffffff'},
+      );
+    }
+    final firstCameraChild = svg.children.length;
 
     final transform = _exportTransform(options, pixelRatio: 1);
     final rect = transform.localToGlobalRect(Offset.zero & exportSize);
@@ -1119,7 +1134,7 @@ class RendererCubit(
         _wrapSvgChildren(svg, firstChild, elementTransform.toString());
       }
     }
-    _wrapSvgChildren(svg, 1, _svgCameraTransform(transform));
+    _wrapSvgChildren(svg, firstCameraChild, _svgCameraTransform(transform));
     if (defs.children.isEmpty) defs.remove();
     return xml;
   }

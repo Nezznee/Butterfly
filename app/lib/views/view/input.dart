@@ -8,6 +8,9 @@ class _ViewportInputCoordinator {
   final void Function(TransformCubit transformCubit) _settleSlide;
   final BuildContext _context;
   final Map<int, PointerDeviceKind> _activePointers = {};
+  DocumentSaveCubit? _inputSaveCubit;
+  // A pointer remains unsettled until its queued up or cancel handler finishes.
+  int _unsettledPointers = 0;
   final Map<int, PointerDeviceKind> _pointerKinds = {};
   final PointerShortcutManager _shortcutManager = .new();
   int? _heldShortcutKeyId;
@@ -17,6 +20,8 @@ class _ViewportInputCoordinator {
 
   double _gestureScale = 1;
   double _gestureRotation = 0;
+  double? _pendingTouchRotation = 0;
+  bool _isTouchScaleGesture = false;
   int _gesturePointerCount = 0;
   bool? _handlerHandlesScaleGesture;
   Handler? _gestureHandler;
@@ -42,6 +47,9 @@ class _ViewportInputCoordinator {
     _inputLock = .new();
     _shortcutManager.reset();
     _activePointers.clear();
+    _unsettledPointers = 0;
+    _inputSaveCubit?.setCanvasInputActive(false);
+    _inputSaveCubit = null;
     _pointerKinds.clear();
     _rotationDrag = null;
     _cameraRotationGesture = false;
@@ -116,38 +124,56 @@ class _ViewportInputCoordinator {
     callback();
   });
 
-  bool handlePointer(
-    PointerEvent event,
-    _PointerInputContext input, {
-    required double touchBottom,
-  }) {
+  void cancelActiveTouches() {
+    for (final entry in _activePointers.entries) {
+      if (entry.value == .touch) {
+        GestureBinding.instance.cancelPointer(entry.key);
+      }
+    }
+  }
+
+  bool handlePointer(PointerEvent event, _PointerInputContext input) {
     final pointer = event.pointer;
+    final releasesPointer =
+        event is PointerUpEvent || event is PointerCancelEvent;
     if (event is PointerDownEvent) {
       if (event.kind == .touch &&
-          (event.position.dy >= touchBottom ||
-              _activePointers.values.any(
-                (kind) => kind == .stylus || kind == .invertedStylus,
-              ))) {
+          _activePointers.values.any(
+            (kind) => kind == .stylus || kind == .invertedStylus,
+          )) {
         return false;
       }
       _activePointers[pointer] = event.kind;
+      if (_unsettledPointers++ == 0) {
+        final saveCubit = _inputSaveCubit = input.cubit.saveCubit;
+        saveCubit.setCanvasInputActive(true);
+      }
     } else if (!_activePointers.containsKey(pointer)) {
       // Ignore the rest of a sequence if its down was filtered out.
       return false;
-    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+    } else if (releasesPointer) {
       _activePointers.remove(pointer);
     }
 
+    final generation = _inputGeneration;
+    final handled = _withInputLock(
+      () => switch (event) {
+        PointerDownEvent() => _handlePointerDown(event, input),
+        PointerMoveEvent() => _handlePointerMove(event, input),
+        PointerUpEvent() => _handlePointerUp(event, input),
+        PointerCancelEvent() => _handlePointerCancel(event, input),
+        _ => null,
+      },
+    );
     unawaited(
-      _withInputLock(
-        () => switch (event) {
-          PointerDownEvent() => _handlePointerDown(event, input),
-          PointerMoveEvent() => _handlePointerMove(event, input),
-          PointerUpEvent() => _handlePointerUp(event, input),
-          PointerCancelEvent() => _handlePointerCancel(event, input.cubit),
-          _ => null,
-        },
-      ),
+      releasesPointer
+          ? handled.whenComplete(() {
+              if (_isCurrentInput(generation) && --_unsettledPointers == 0) {
+                _inputSaveCubit?.setCanvasInputActive(false);
+                _inputSaveCubit = null;
+              }
+            })
+          : handled,
     );
     return true;
   }
@@ -375,7 +401,11 @@ class _ViewportInputCoordinator {
     }
   }
 
-  void _handlePointerCancel(PointerCancelEvent event, EditorController cubit) {
+  void _handlePointerCancel(
+    PointerCancelEvent event,
+    _PointerInputContext input,
+  ) {
+    final cubit = input.cubit;
     if (_cameraRotationGesture) {
       if (_rotationDrag?.pointer == event.pointer) _rotationDrag = null;
       cubit.inputCubit.removePointer(event.pointer);
@@ -387,6 +417,7 @@ class _ViewportInputCoordinator {
       return;
     }
     _resetRulerInteraction();
+    input.getHandler().onPointerCancel(event, input.getEventContext());
     cubit.inputCubit.removePointer(event.pointer);
     _pointerKinds.remove(event.pointer);
     cubit.inputCubit.removeButtons();
@@ -409,6 +440,7 @@ class _ViewportInputCoordinator {
     _gesturePointerCount = details.pointerCount;
     _gestureScale = details.scale;
     _gestureRotation = details.rotation;
+    _pendingTouchRotation = 0;
   }
 
   void _delayBakeUnlessSmooth(
@@ -468,7 +500,24 @@ class _ViewportInputCoordinator {
 
     _gestureScale = 1;
     _gestureRotation = 0;
+    _pendingTouchRotation = 0;
+    _isTouchScaleGesture = details.kind == .touch;
     _gesturePointerCount = details.pointerCount;
+  }
+
+  double _applyTouchRotationDeadzone(double delta, double degrees) {
+    // Flutter's angle can wrap when the line between the fingers crosses pi.
+    delta = (delta + pi) % (2 * pi) - pi;
+    final pending = _pendingTouchRotation;
+    if (pending == null || degrees == 0) return delta;
+    final threshold = degrees.clamp(0, kMaxTouchRotationDeadzone) * pi / 180;
+    final total = pending + delta;
+    if (total.abs() <= threshold) {
+      _pendingTouchRotation = total;
+      return 0;
+    }
+    _pendingTouchRotation = null;
+    return total - total.sign * threshold;
   }
 
   Future<void> handleScaleUpdate(
@@ -515,8 +564,14 @@ class _ViewportInputCoordinator {
       currentArea: input.state.currentArea,
     );
     if (settings.rotateOnGesture) {
+      final delta = _isTouchScaleGesture
+          ? _applyTouchRotationDeadzone(
+              rotationDelta,
+              settings.touchRotationDeadzone,
+            )
+          : rotationDelta;
       cubit.transformCubit.rotateConstrained(
-        rotationDelta * settings.rotationGestureSensitivity,
+        delta * settings.rotationGestureSensitivity,
         cursor: details.localFocalPoint,
         runtime: cubit,
       );

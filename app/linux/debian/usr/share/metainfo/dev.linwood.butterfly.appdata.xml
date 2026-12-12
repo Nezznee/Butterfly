@@ -63,22 +63,15 @@
 	</screenshots>
 	<launchable type="desktop-id">dev.linwood.butterfly.desktop</launchable>
 	<releases>
-		<release version="2.6.4-rc.0" type="development" date="2026-11-23">
+		<release version="2.6.4" type="stable" date="2026-12-11">
 			<description>
 				<ul>
-					<li>Allow input shortcuts to use tool presets and default the inverted stylus to the core eraser (#1307)</li>
-					<li>Redesign the PDF import dialog and add a scale slider from 10% to 1000% (#1359)</li>
-					<li>Accept note titles with invalid file name characters and preview the converted file name when creating notes (#1349)</li>
-					<li>Preserve paste positions while the context menu is open and clear invisible selection targets after copying (#1363)</li>
-					<li>Fix the first canvas click failing to place a PDF imported from the Add dialog</li>
-					<li>Fix crashes when importing, saving, and reopening large PDFs on Android</li>
-					<li>Fix browser navigation closing documents with unsaved changes without confirmation</li>
-					<li>Fix negative label sizing causing freezes (#1365)</li>
-					<li>Fix touch contacts interrupting an active stylus stroke (#1354)</li>
-					<li>Prevent Android navigation-bar swipes from drawing in fullscreen (#1353)</li>
+					<li>Protect locally saved notes from corruption if the computer crashes during a save (#1396)</li>
+					<li>Fix blank panels and excessive scrolling in Files when using Thai, Hindi, or Odia (#1395)</li>
+					<li>Fix memory leaks when image import or conversion fails or when LaTeX rendering is interrupted</li>
 				</ul>
 			</description>
-			<url type="details">https://linwood.dev/butterfly/2.6.4-rc.0</url>
+			<url type="details">https://linwood.dev/butterfly/2.6.4</url>
 		</release>
 		<release version="2.6.3" type="stable" date="2026-11-16">
 
@@ -92,26 +85,8 @@
 			</description>
 			<url type="details">https://linwood.dev/butterfly/2.6.2</url>
 		</release>
-		<release version="2.6.1" type="stable" date="2026-10-15">
-			<description>
-				<ul>
-					<li>Add camera control visibility settings with fading after five seconds of inactivity and temporary visibility by default on mobile</li>
-					<li>Migrate popover menus to Material UI</li>
-					<li>Fix missing default Markdown formatting when importing notes (#1300)</li>
-				</ul>
-			</description>
-			<url type="details">https://linwood.dev/butterfly/2.6.1</url>
-		</release>
-		<release version="2.6.0" type="stable" date="2026-09-28">
-			<description>
-				<ul>
-					<li>Fix fractional-pixel mismatch in the viewport cache (#1279)</li>
-					<li>Fix editor state loading and saving across WebDAV connections (#1281)</li>
-					<li>Automatically sync pinned files while the app is open and after reconnecting (#1281)</li>
-				</ul>
-			</description>
-			<url type="details">https://linwood.dev/butterfly/2.6.0</url>
-		</release>
+		<release version="2.6.1" type="stable" date="2026-10-15" />
+		<release version="2.6.0" type="stable" date="2026-09-28" />
 		<release version="2.5.5" date="2026-08-10" />
 		<release version="2.5.4" type="stable" date="2026-07-20" />
 		<release version="2.5.3" date="2026-06-08" />

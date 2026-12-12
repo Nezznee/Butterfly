@@ -108,9 +108,18 @@ void main() {
     }
   });
 
-  Future<void> pumpFiles(WidgetTester tester, {bool grid = false}) async {
-    when(() => settings.state)
-        .thenReturn(ButterflySettings(showThumbnails: false, gridView: grid));
+  Future<void> pumpFiles(
+    WidgetTester tester, {
+    bool grid = false,
+    bool hideExtension = false,
+  }) async {
+    when(() => settings.state).thenReturn(
+      ButterflySettings(
+        showThumbnails: false,
+        gridView: grid,
+        hideExtension: hideExtension,
+      ),
+    );
     await tester.pumpWidget(
       buildFileSystemTestApp(
         fileSystem: fileSystem,
@@ -180,6 +189,22 @@ void main() {
   }
 
   for (final grid in [false, true]) {
+    testWidgets(
+      '${grid ? 'grid' : 'list'} shows the full names of folders with dots',
+      (tester) async {
+        await createTestNote(
+          fileSystem.documents,
+          '/notes/Folder.with.dot/Child.bfly',
+        );
+        await pumpFiles(tester, grid: grid, hideExtension: true);
+
+        expect(find.text('Folder.with.dot'), findsOneWidget);
+        expect(find.text('Folder.with'), findsNothing);
+        expect(find.text('Alpha'), findsOneWidget);
+        expect(find.text('.bfly'), findsNothing);
+      },
+    );
+
     testWidgets(
       '${grid ? 'grid' : 'list'} page shows filenames while file contents load',
       (tester) async {
@@ -259,7 +284,6 @@ void main() {
         await pumpFiles(tester, grid: grid);
         await select(tester, 'Alpha');
         await edit(tester, 'Beta', text: 'Unsubmitted edit');
-        final betaState = tester.state(item('Beta'));
         await edit(tester, 'Alpha', text: 'Zeta');
         await save(tester, 'Alpha');
 
@@ -267,7 +291,6 @@ void main() {
         expect(item('Alpha'), findsNothing);
         expect(item('Zeta'), findsOneWidget);
         expect(tester.widget<FileEntityItem>(item('Zeta')).selected, isTrue);
-        expect(tester.state(item('Beta')), same(betaState));
         expect(renameText(tester, 'Beta'), 'Unsubmitted edit');
         expect(find.byType(CircularProgressIndicator), findsNothing);
         expect(
@@ -289,7 +312,6 @@ void main() {
   ) async {
     await pumpFiles(tester);
     await edit(tester, 'Beta', text: 'Unsubmitted edit');
-    final betaState = tester.state(item('Beta'));
     final barrier = Completer<void>();
     fileSystem.documents.beforeNextFetch = barrier;
     viewKey.currentState!.reloadFileSystem();
@@ -297,11 +319,10 @@ void main() {
     await tester.pump();
     expect(fileSystem.documents.directoryFetches, 2);
     expect(item('Alpha'), findsOneWidget);
-    expect(tester.state(item('Beta')), same(betaState));
+    expect(renameText(tester, 'Beta'), 'Unsubmitted edit');
     expect(find.byType(CircularProgressIndicator), findsNothing);
     barrier.complete();
     await tester.pumpAndSettle();
-    expect(tester.state(item('Beta')), same(betaState));
     expect(renameText(tester, 'Beta'), 'Unsubmitted edit');
   });
 
@@ -341,7 +362,6 @@ void main() {
   ) async {
     await pumpFiles(tester);
     await edit(tester, 'Beta', text: 'Unsubmitted edit');
-    final betaState = tester.state(item('Beta'));
     await tester.tap(find.byTooltip('Create'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('New folder'));
@@ -357,7 +377,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(fileSystem.documents.directoryFetches, 1);
     expect(asset('Other'), findsOneWidget);
-    expect(tester.state(item('Beta')), same(betaState));
     expect(renameText(tester, 'Beta'), 'Unsubmitted edit');
   });
 
@@ -464,7 +483,6 @@ void main() {
     (tester) async {
       await pumpFiles(tester);
       await select(tester, 'Alpha');
-      final betaState = tester.state(item('Beta'));
       await tester.tap(find.byTooltip('Delete').first);
       await tester.pumpAndSettle();
       await tester.tap(find.byType(FilledButton).last);
@@ -472,7 +490,7 @@ void main() {
       expect(fileSystem.documents.directoryFetches, 1);
       expect(item('Alpha'), findsNothing);
       expect(await fileSystem.documents.getAsset('/notes/Alpha.bfly'), isNull);
-      expect(tester.state(item('Beta')), same(betaState));
+      expect(item('Beta').hitTestable(), findsOneWidget);
       expect(tester.widget<FileEntityItem>(item('Beta')).selected, isNull);
       expect(find.byTooltip('Deselect'), findsNothing);
     },

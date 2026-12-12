@@ -15,10 +15,17 @@ class ShapeRenderer extends Renderer<ShapeElement> {
   final _fillPaint = ElementPaintRenderer();
 
   @override
-  Rect get rect => Rect.fromPoints(
-    element.firstPosition.toOffset(),
-    element.secondPosition.toOffset(),
-  );
+  Rect get rect {
+    final bounds = Rect.fromPoints(
+      element.firstPosition.toOffset(),
+      element.secondPosition.toOffset(),
+    );
+    final property = element.property;
+    if (property.shape is LineShape) {
+      return bounds.inflate(max(0, property.strokeWidth / 2));
+    }
+    return bounds;
+  }
 
   ShapeRenderer(super.element, [super.layer]);
 
@@ -225,19 +232,28 @@ class ShapeRenderer extends Renderer<ShapeElement> {
 
     final shape = element.property.shape;
     final strokeWidth = element.property.strokeWidth;
-    final drawRect = rect.inflate(-strokeWidth);
+    final drawRect = rect.inflate(-strokeWidth / 2);
     final paintAttributes = {
       if (shape is LineShape)
         'fill': 'none'
       else
-        ..._svgPaintAttributes(svg, 'fill', _shapeFillPaint, rect),
-      ..._svgPaintAttributes(
+        ..._fillPaint._svgAttributes(
+          svg,
+          'fill',
+          _shapeFillPaint,
+          rect,
+          document,
+        ),
+      ..._strokePaint._svgAttributes(
         svg,
         'stroke',
         element.property.paint,
         expandedRect,
+        document,
       ),
       'stroke-width': '${strokeWidth}px',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
       'stroke-dasharray': ?_getSvgDashArray(),
     };
 

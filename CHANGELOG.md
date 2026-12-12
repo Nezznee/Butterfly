@@ -2,6 +2,58 @@
 
 <!--ENTER CHANGELOG HERE-->
 
+## 2.6.4 (2026-12-11)
+
+Changes since 2.6.4-rc.2:
+* Protect locally saved notes from corruption if the computer crashes during a save ([#1396](https://github.com/LinwoodDev/Butterfly/issues/1396))
+* Fix blank panels and excessive scrolling in Files when using Thai, Hindi, or Odia ([#1395](https://github.com/LinwoodDev/Butterfly/issues/1395))
+* Fix memory leaks when image import or conversion fails or when LaTeX rendering is interrupted
+
+This is a stable release, it includes all the changes from the 2.6.4 nightly releases.
+Read more here: https://linwood.dev/butterfly/2.6.4
+
+## 2.6.4-rc.2 (2026-12-07)
+
+* Add PNG compression, JPEG quality, and WebP encoding options, and encode rendered pixels directly in the selected format ([#1391](https://github.com/LinwoodDev/Butterfly/issues/1391))
+* Preserve label color, size, and positioning when exporting SVG ([#1385](https://github.com/LinwoodDev/Butterfly/issues/1385))
+* Show full folder names when file extensions are hidden
+* Add an icon to the app font setting
+* Remove unnecessary trailing zeros from area dimensions, coordinates, and other numeric fields, including sliders ([#1367](https://github.com/LinwoodDev/Butterfly/issues/1367))
+* Improve selection bounds for pen strokes, polygons, and lines so the outline and rotation pivot better match the drawing
+* Fix a crash when resizing labels with the Select tool
+* Fix moving folders to an ancestor without adding a trailing dot ([#1387](https://github.com/LinwoodDev/Butterfly/issues/1387))
+* Fix function-key shortcuts such as F12 after touching the canvas on Android ([#1384](https://github.com/LinwoodDev/Butterfly/issues/1384))
+* Align SVG export backgrounds and grids with the PNG preview ([#1389](https://github.com/LinwoodDev/Butterfly/issues/1389))
+* Fix property edits on multiple selected objects or tools overwriting unrelated settings ([#1390](https://github.com/LinwoodDev/Butterfly/issues/1390))
+* Fix texture element paints not rendering correctly
+* Upgrade to flutter 3.50.2 and onenote parser 2.1.1
+
+Read more here: https://linwood.dev/butterfly/2.6.4-rc.2
+
+## 2.6.4-rc.1 (2026-12-03)
+
+* Show filenames sooner in large local folders on Android and load thumbnails as you scroll
+* Autosave and sync text and Markdown labels as you type, with undo and redo available during editing
+* Keep stylus strokes responsive while saving and wait until drawing stops before starting delayed autosave
+* Speed up label editing and frequent canvas updates
+* Add Swamp collaboration authentication with guest-first joining and secure token storage
+* Show a dashed guide along the active direction when dragging a selection with constrained movement ([#1373](https://github.com/LinwoodDev/Butterfly/issues/1373))
+* Fix click selection to pick the frontmost overlapping element ([#1369](https://github.com/LinwoodDev/Butterfly/issues/1369))
+* Fix paragraph formatting and first-click Bold, apply fonts to selected text, and list Windows system fonts by family ([#1368](https://github.com/LinwoodDev/Butterfly/issues/1368))
+* Fix caret placement and drag selection in labels, and double-tap to select a word
+* Fix elements flashing after moving them ([#1374](https://github.com/LinwoodDev/Butterfly/issues/1374))
+* Preserve gradient fills and strokes when exporting SVG ([#1380](https://github.com/LinwoodDev/Butterfly/issues/1380))
+* Fix scrolling in the Layers list so bottom layers can be selected ([#1379](https://github.com/LinwoodDev/Butterfly/issues/1379))
+* Fix aspect ratio lock toggling when proportional resizing is enabled ([#1375](https://github.com/LinwoodDev/Butterfly/issues/1375))
+* Fix flipped images and PDF pages jumping when moved ([#1381](https://github.com/LinwoodDev/Butterfly/issues/1381))
+* Keep flipped SVGs and their selection outlines visible and correctly positioned ([#1382](https://github.com/LinwoodDev/Butterfly/issues/1382))
+* Align imported and pasted content with the rotated canvas view
+* Prevent small twists from rotating the canvas during pinch-to-zoom with an adjustable touch rotation deadzone
+* Choose between Comfortaa and Roboto for the app interface in Personalization settings
+* Allow drawing from any edge in Android fullscreen and cancel unfinished pen strokes when the navigation bar appears ([#1353](https://github.com/LinwoodDev/Butterfly/issues/1353))
+
+Read more here: https://linwood.dev/butterfly/2.6.4-rc.1
+
 ## 2.6.4-rc.0 (2026-11-23)
 
 * Allow input shortcuts to use tool presets and default the inverted stylus to the core eraser ([#1307](https://github.com/LinwoodDev/Butterfly/issues/1307))

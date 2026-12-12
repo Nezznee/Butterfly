@@ -4,11 +4,13 @@ import 'dart:ui';
 import 'package:butterfly/actions/shortcuts.dart';
 import 'package:butterfly/api/close.dart';
 import 'package:butterfly/api/file_system.dart';
+import 'package:butterfly/api/swamp.dart';
 import 'package:butterfly/bloc/document_bloc.dart';
 import 'package:butterfly/cubits/editor_controller.dart';
 import 'package:butterfly/cubits/editor_session.dart';
 import 'package:butterfly/cubits/settings.dart';
 import 'package:butterfly/cubits/transform.dart';
+import 'package:butterfly/dialogs/collaboration/swamp_token.dart';
 import 'package:butterfly/embed/embedding.dart';
 import 'package:butterfly/embed/view_state.dart';
 import 'package:butterfly/models/defaults.dart';
@@ -38,11 +40,13 @@ import 'package:lw_file_system/lw_file_system.dart';
 import 'package:lw_sysapi/lw_sysapi.dart' show isBrowserPasteShortcut;
 import 'package:material_leap/material_leap.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
+import 'package:swamp_api/connection.dart' show SwampAuthenticationException;
 
 import '../actions/color_palette.dart';
 import '../models/viewport.dart';
 import '../services/asset.dart';
 import '../api/changes.dart';
+import 'floating_style.dart';
 import 'pen_only_toggle.dart';
 import 'view.dart';
 import 'zoom.dart';
@@ -247,6 +251,7 @@ class _ProjectPageState extends State<ProjectPage> with WidgetsBindingObserver {
     AssetService? pendingAssetService;
     TransformCubit? pendingTransformCubit;
     var runtimeCommitted = false;
+    var swampTokenStorageFailed = false;
 
     Future<void> disposePendingRuntime({
       bool closeNetworkingService = true,
@@ -323,7 +328,40 @@ class _ProjectPageState extends State<ProjectPage> with WidgetsBindingObserver {
         final connectionTechnology = ConnectionTechnology.values.byNameOrNull(
           type,
         );
-        data = await networkingService.createClient(uri, connectionTechnology);
+        try {
+          data = await networkingService.createClient(
+            uri,
+            connectionTechnology,
+          );
+        } on SwampAuthenticationException {
+          final savedToken = await SwampTokenStorage.join.read(uri);
+          if (!isCurrentLoad()) rethrow;
+          final token = await showSwampJoinTokenDialog(
+            context,
+            savedToken: savedToken,
+          );
+          if (!isCurrentLoad()) rethrow;
+          if (token == null) {
+            final router = GoRouter.of(context);
+            if (router.canPop()) {
+              router.pop();
+            } else {
+              router.goNamed('home');
+            }
+            await disposePendingRuntime();
+            return;
+          }
+          data = await networkingService.createSwampClient(
+            uri,
+            accessToken: token.value,
+          );
+          if (isCurrentLoad()) {
+            swampTokenStorageFailed = !await SwampTokenStorage.join.save(
+              uri,
+              token,
+            );
+          }
+        }
         type = '';
       }
       final name = absolute ? location!.fileNameWithoutExtension : '';
@@ -692,6 +730,15 @@ class _ProjectPageState extends State<ProjectPage> with WidgetsBindingObserver {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (isCurrentLoad()) {
           _runtime?.editorController.focusNode.requestFocus();
+          if (swampTokenStorageFailed) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  AppLocalizations.of(context).swampTokenStorageFailed,
+                ),
+              ),
+            );
+          }
         }
       });
     });
@@ -843,7 +890,15 @@ class _ProjectPageState extends State<ProjectPage> with WidgetsBindingObserver {
                                                     showTools:
                                                         settings.isInline &&
                                                         saveState.editable,
-                                                    floating: floatingEditor,
+                                                    floatingExtent:
+                                                        floatingEditor
+                                                        ? floatingEditorHeaderExtent(
+                                                            context,
+                                                            settings
+                                                                .toolbarSize
+                                                                .size,
+                                                          )
+                                                        : null,
                                                   ),
                                             body: floatingEditor
                                                 ? MenuTheme(
@@ -1138,39 +1193,63 @@ class _MainBody extends StatelessWidget {
             (navigatorEnabled && (fullScreen || !navigatorRailEnabled))) &&
         state is DocumentLoadSuccess &&
         inputState.hideUi == .visible;
+    final controls = _buildCenterControls(
+      context,
+      settings,
+      fullScreen,
+      inputState,
+      isMobile,
+      spacedToolbar,
+      edgeAttached: floatingEditor,
+    );
+    final middle = Row(
+      textDirection: .ltr,
+      children: [
+        if (showNavigator && settings.navigatorPosition == .left)
+          NavigatorView(floating: floatingEditor),
+        if (settings.toolbarPosition == .left &&
+            !isMobile &&
+            inputState.hideUi == .visible)
+          spacedToolbar,
+        Expanded(
+          child: floatingEditor
+              ? controls.overlays
+              : Column(
+                  children: [
+                    ...controls.top,
+                    Expanded(child: controls.overlays),
+                    ...controls.bottom,
+                  ],
+                ),
+        ),
+        if (settings.toolbarPosition == .right && inputState.hideUi == .visible)
+          spacedToolbar,
+        if (showNavigator && settings.navigatorPosition == .right)
+          NavigatorView(floating: floatingEditor),
+      ],
+    );
 
     return Stack(
       children: [
         MainViewViewport(
           key: viewportKey,
-          reserveBottomSystemGestures: windowState.fullScreen,
+          cancelTouchesOnSystemBarReveal:
+              !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android &&
+              windowState.fullScreen,
         ),
         _buildSelectionListener(context, toolState),
         SafeArea(
-          child: Row(
-            textDirection: .ltr,
-            children: [
-              if (showNavigator && settings.navigatorPosition == .left)
-                NavigatorView(floating: floatingEditor),
-              if (settings.toolbarPosition == .left &&
-                  !isMobile &&
-                  inputState.hideUi == .visible)
-                spacedToolbar,
-              _buildCenterColumn(
-                context,
-                settings,
-                fullScreen,
-                inputState,
-                isMobile,
-                spacedToolbar,
-              ),
-              if (settings.toolbarPosition == .right &&
-                  inputState.hideUi == .visible)
-                spacedToolbar,
-              if (showNavigator && settings.navigatorPosition == .right)
-                NavigatorView(floating: floatingEditor),
-            ],
-          ),
+          child: floatingEditor
+              ? Column(
+                  children: [
+                    ...controls.top,
+                    // The navigator only takes space between the toolbars.
+                    Expanded(child: middle),
+                    ...controls.bottom,
+                  ],
+                )
+              : middle,
         ),
       ],
     );
@@ -1191,19 +1270,18 @@ class _MainBody extends StatelessWidget {
     );
   }
 
-  Widget _buildCenterColumn(
+  ({List<Widget> top, Widget overlays, List<Widget> bottom})
+  _buildCenterControls(
     BuildContext context,
     ButterflySettings settings,
     bool fullScreen,
     EditorInputState inputState,
     bool isMobile,
-    Widget toolbar,
-  ) {
+    Widget toolbar, {
+    required bool edgeAttached,
+  }) {
     final pos = settings.toolbarPosition;
     final optPos = settings.optionsPanelPosition;
-    final edgeAttached =
-        settings.hasFlag('floatingEditor') &&
-        MediaQuery.sizeOf(context).width >= LeapBreakpoints.expanded;
     final showToolbar =
         (((fullScreen || settings.toolbarRows > 1) && pos == .inline ||
                 pos == .top) &&
@@ -1217,58 +1295,55 @@ class _MainBody extends StatelessWidget {
     final combineBottomToolbarAndZoom =
         pos == .bottom && shareToolbarAndZoomEdge;
 
-    return Expanded(
-      child: Column(
-        crossAxisAlignment: .center,
-        children: [
-          if (showToolbar)
-            combineTopToolbarAndZoom
-                ? _buildCombinedToolbarAndZoom(
-                    settings,
-                    toolbar,
-                    edgeAttached: edgeAttached,
-                  )
-                : toolbar,
-          if (optPos == .top && inputState.hideUi == .visible)
-            ToolbarView(edgeAttached: edgeAttached),
-          Expanded(
-            child: Stack(
-              children: [
-                _buildZoomAndTools(
-                  context,
+    return (
+      top: [
+        if (showToolbar)
+          combineTopToolbarAndZoom
+              ? _buildCombinedToolbarAndZoom(
                   settings,
-                  isMobile,
-                  inputState,
-                  hideZoomTools:
-                      combineTopToolbarAndZoom || combineBottomToolbarAndZoom,
-                ),
-                Align(
-                  alignment: switch (settings.propertyPosition) {
-                    .topRight => Alignment.topRight,
-                    .topLeft => Alignment.topLeft,
-                    .bottomRight => Alignment.bottomRight,
-                    .bottomLeft => Alignment.bottomLeft,
-                  },
-                  child: PropertyView(
-                    position: settings.propertyPosition,
-                    edgeAttached: edgeAttached,
-                  ),
-                ),
-              ],
+                  toolbar,
+                  edgeAttached: edgeAttached,
+                )
+              : toolbar,
+        if (optPos == .top && inputState.hideUi == .visible)
+          ToolbarView(edgeAttached: edgeAttached),
+      ],
+      overlays: Stack(
+        children: [
+          _buildZoomAndTools(
+            context,
+            settings,
+            isMobile,
+            inputState,
+            hideZoomTools:
+                combineTopToolbarAndZoom || combineBottomToolbarAndZoom,
+          ),
+          Align(
+            alignment: switch (settings.propertyPosition) {
+              .topRight => Alignment.topRight,
+              .topLeft => Alignment.topLeft,
+              .bottomRight => Alignment.bottomRight,
+              .bottomLeft => Alignment.bottomLeft,
+            },
+            child: PropertyView(
+              position: settings.propertyPosition,
+              edgeAttached: edgeAttached,
             ),
           ),
-          if (optPos == .bottom && inputState.hideUi == .visible)
-            ToolbarView(edgeAttached: edgeAttached),
-          if ((isMobile || pos == .bottom) && inputState.hideUi == .visible)
-            combineBottomToolbarAndZoom
-                ? _buildCombinedToolbarAndZoom(
-                    settings,
-                    toolbar,
-                    edgeAttached: edgeAttached,
-                  )
-                : toolbar,
         ],
       ),
+      bottom: [
+        if (optPos == .bottom && inputState.hideUi == .visible)
+          ToolbarView(edgeAttached: edgeAttached),
+        if ((isMobile || pos == .bottom) && inputState.hideUi == .visible)
+          combineBottomToolbarAndZoom
+              ? _buildCombinedToolbarAndZoom(
+                  settings,
+                  toolbar,
+                  edgeAttached: edgeAttached,
+                )
+              : toolbar,
+      ],
     );
   }
 
